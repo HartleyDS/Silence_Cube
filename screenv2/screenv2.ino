@@ -65,9 +65,6 @@ int clockMinutes = 0;
 int clockSeconds = 0;
 unsigned long lastTick = 0;
 
-bool isSettingTime = false;
-int  setField = 0;          // 0 = hours, 1 = minutes
-
 
 // ==================== ENCODER / BUTTON STATE =========
 int lastCLKState = HIGH;
@@ -81,7 +78,6 @@ unsigned long lastEncoderChange = 0;
 const unsigned long ENCODER_DEBOUNCE = 2;
 
 unsigned long buttonPressStart = 0;
-bool buttonHeld = false;
 const unsigned long LONG_PRESS_MS = 800;
 
 
@@ -125,8 +121,7 @@ int lastDrawnDBTenths = -9999;
 int lastDrawnHours = -1;
 int lastDrawnMinutes = -1;
 int lastDrawnSeconds = -1;
-bool lastDrawnSetting = false;
-int lastDrawnSetField = -1;
+bool lastDrawnHeld = false;
 
 
 // ==================== RGB LED FUNCTION ===============
@@ -149,7 +144,6 @@ void setColor(int red, int green, int blue) {
 
 // ==================== TWO-MICROPHONE READER ==========
 float readLouderMicrophone() {
-  // MIC A
   long sumA = 0;
   for (int i = 0; i < SAMPLE_COUNT; i++) {
     sumA += analogRead(MIC_A_PIN);
@@ -167,7 +161,6 @@ float readLouderMicrophone() {
   if (rmsA < 0.1) rmsA = 0.1;
   float dBA = 20.0 * log10(rmsA);
 
-  // MIC B
   long sumB = 0;
   for (int i = 0; i < SAMPLE_COUNT; i++) {
     sumB += analogRead(MIC_B_PIN);
@@ -231,9 +224,6 @@ float updateBuffer(float newReading) {
 }
 
 
-// --------------------------------
-// Same thresholds as the LED colour steps
-// --------------------------------
 int getSoundColorIndex(float averageDB) {
   if      (averageDB <  2) return 0;
   else if (averageDB <  4) return 1;
@@ -250,9 +240,6 @@ int getSoundColorIndex(float averageDB) {
 }
 
 
-// --------------------------------
-// RGB LED  (Sound Reactive)
-// --------------------------------
 void updateLED(float averageDB) {
   int idx = getSoundColorIndex(averageDB);
   setColor(ambientColors[idx][0],
@@ -261,7 +248,6 @@ void updateLED(float averageDB) {
 }
 
 
-// ==================== AMBIENT LAMP ===================
 void setAmbientColor() {
   setColor(ambientColors[ambientColor][0],
            ambientColors[ambientColor][1],
@@ -285,7 +271,6 @@ void drawScreenBase() {
 
   tft.drawFastHLine(5, 19, 150, ST77XX_WHITE);
 
-  // Labels that stay for all modes
   tft.setTextColor(ST77XX_WHITE);
   tft.setCursor(5, 28);
   tft.print("MODE:");
@@ -296,62 +281,54 @@ void drawScreenBase() {
   lastDrawnHours = -1;
   lastDrawnMinutes = -1;
   lastDrawnSeconds = -1;
-  lastDrawnSetting = false;
-  lastDrawnSetField = -1;
+  lastDrawnHeld = false;
 }
 
 
 void updateScreen() {
   int colorIndex = (mode == MODE_AMBIENT) ? ambientColor : getSoundColorIndex(averageDB);
   int dbTenths   = (int)(averageDB * 10.0);
+  bool buttonHeld = (stableButtonState == LOW);
 
-  // ----- MODE line (all modes) -----
-  if (mode != lastDrawnMode || isSettingTime != lastDrawnSetting) {
+  // MODE line
+  if (mode != lastDrawnMode || buttonHeld != lastDrawnHeld) {
     tft.fillRect(45, 28, 110, 12, ST77XX_BLACK);
     tft.setCursor(45, 28);
     tft.setTextColor(ST77XX_GREEN);
+
     if (mode == MODE_SOUND) {
       tft.print("SOUND REACTIVE");
     } else if (mode == MODE_AMBIENT) {
       tft.print("AMBIENT LAMP");
     } else {
-      tft.print(isSettingTime ? "CLOCK  [SET]" : "CLOCK");
+      tft.print(buttonHeld ? "CLOCK  [SET]" : "CLOCK");
     }
     lastDrawnMode = mode;
-    lastDrawnSetting = isSettingTime;
+    lastDrawnHeld = buttonHeld;
   }
 
   // ========== CLOCK MODE ==========
   if (mode == MODE_CLOCK) {
-    // Large time
     bool timeDirty = (clockHours != lastDrawnHours) ||
                      (clockMinutes != lastDrawnMinutes) ||
                      (clockSeconds != lastDrawnSeconds) ||
-                     (isSettingTime != lastDrawnSetting) ||
-                     (setField != lastDrawnSetField);
+                     (buttonHeld != lastDrawnHeld);
 
     if (timeDirty) {
-      // Clear time area
-      tft.fillRect(5, 48, 150, 40, ST77XX_BLACK);
+      tft.fillRect(5, 48, 150, 50, ST77XX_BLACK);
 
-      // HH:MM
       tft.setTextSize(3);
-      tft.setCursor(18, 50);
+      tft.setCursor(18, 52);
 
-      // Hours (highlight if setting hours)
-      if (isSettingTime && setField == 0) {
-        tft.setTextColor(ST77XX_YELLOW);
-      } else {
-        tft.setTextColor(ST77XX_WHITE);
-      }
+      // Hours
+      tft.setTextColor(ST77XX_WHITE);
       if (clockHours < 10) tft.print('0');
       tft.print(clockHours);
 
-      tft.setTextColor(ST77XX_WHITE);
       tft.print(':');
 
-      // Minutes (highlight if setting minutes)
-      if (isSettingTime && setField == 1) {
+      // Minutes (yellow while holding)
+      if (buttonHeld) {
         tft.setTextColor(ST77XX_YELLOW);
       } else {
         tft.setTextColor(ST77XX_WHITE);
@@ -359,30 +336,29 @@ void updateScreen() {
       if (clockMinutes < 10) tft.print('0');
       tft.print(clockMinutes);
 
-      // Seconds (smaller)
+      // Seconds
       tft.setTextSize(2);
       tft.setTextColor(ST77XX_CYAN);
-      tft.setCursor(110, 58);
+      tft.setCursor(110, 60);
       if (clockSeconds < 10) tft.print('0');
       tft.print(clockSeconds);
 
-      // SET indicator
-      if (isSettingTime) {
-        tft.setTextSize(1);
+      // Hint
+      tft.setTextSize(1);
+      if (buttonHeld) {
         tft.setTextColor(ST77XX_YELLOW);
         tft.setCursor(5, 90);
-        tft.print(setField == 0 ? "SET HOURS  (press=min)" : "SET MINS   (press=hrs)");
+        tft.print("HOLD + TURN = set minutes");
       } else {
         tft.fillRect(5, 90, 150, 10, ST77XX_BLACK);
       }
 
-      lastDrawnHours    = clockHours;
-      lastDrawnMinutes  = clockMinutes;
-      lastDrawnSeconds  = clockSeconds;
-      lastDrawnSetField = setField;
+      lastDrawnHours   = clockHours;
+      lastDrawnMinutes = clockMinutes;
+      lastDrawnSeconds = clockSeconds;
     }
 
-    // Small relative dB + bar (LED is still reacting)
+    // Mini dB + bar
     tft.setTextSize(1);
     tft.setTextColor(ST77XX_WHITE);
     tft.setCursor(5, 105);
@@ -392,7 +368,6 @@ void updateScreen() {
     tft.setTextColor(ST77XX_YELLOW);
     tft.print(averageDB, 1);
 
-    // Mini level bar
     tft.fillRect(80, 105, 70, 8, ST77XX_BLACK);
     uint16_t barColor = getTFTColor(
       ambientColors[colorIndex][0],
@@ -405,15 +380,13 @@ void updateScreen() {
       tft.fillRect(81, 106, barWidth, 6, barColor);
     }
 
-  // ========== SOUND / AMBIENT MODES ==========
+  // ========== SOUND / AMBIENT ==========
   } else {
-    // Clear any leftover clock graphics if we just left clock mode
     if (lastDrawnHours != -1) {
       tft.fillRect(5, 48, 150, 70, ST77XX_BLACK);
       lastDrawnHours = -1;
     }
 
-    // dB value
     bool textDirty =
       (mode == MODE_AMBIENT && colorIndex != lastDrawnColor) ||
       (mode == MODE_SOUND && dbTenths != lastDrawnDBTenths) ||
@@ -434,7 +407,6 @@ void updateScreen() {
         tft.print("PAUSED");
       }
 
-      // Color name
       tft.setCursor(5, 68);
       tft.setTextColor(ST77XX_WHITE);
       tft.print("COLOR:");
@@ -475,7 +447,7 @@ void updateScreen() {
 }
 
 
-// ==================== BUTTON (MODE + SET) ============
+// ==================== BUTTON =========================
 void checkEncoderButton() {
   int reading = digitalRead(ENCODER_SW);
 
@@ -488,52 +460,26 @@ void checkEncoderButton() {
       stableButtonState = reading;
 
       if (stableButtonState == LOW) {
-        // Button just pressed
         buttonPressStart = millis();
-        buttonHeld = false;
       } else {
-        // Button just released
         unsigned long pressDuration = millis() - buttonPressStart;
 
-        if (pressDuration >= LONG_PRESS_MS) {
-          // Long press
-          if (mode == MODE_CLOCK) {
-            isSettingTime = !isSettingTime;
-            if (isSettingTime) {
-              setField = 0;               // start with hours
-              Serial.println(F("CLOCK: Entered SET mode"));
-            } else {
-              Serial.println(F("CLOCK: Left SET mode"));
-            }
-            updateScreen();
-          }
-        } else {
-          // Short press
-          if (mode == MODE_CLOCK && isSettingTime) {
-            // Toggle hours <-> minutes while setting
-            setField = 1 - setField;
-            updateScreen();
-            Serial.print(F("SET field: "));
-            Serial.println(setField == 0 ? "HOURS" : "MINUTES");
+        // Short press only → change mode
+        if (pressDuration < LONG_PRESS_MS) {
+          mode = (mode + 1) % 3;
+
+          if (mode == MODE_AMBIENT) {
+            ambientColor = 0;
+            setAmbientColor();
+            Serial.println(F("\nMODE: AMBIENT LAMP"));
+          } else if (mode == MODE_SOUND) {
+            resetBuffer();
+            Serial.println(F("\nMODE: SOUND REACTIVE"));
           } else {
-            // Cycle modes
-            mode = (mode + 1) % 3;   // 0→1→2→0
-
-            isSettingTime = false;   // always leave set mode when changing modes
-
-            if (mode == MODE_AMBIENT) {
-              ambientColor = 0;
-              setAmbientColor();
-              Serial.println(F("\nMODE: AMBIENT LAMP"));
-            } else if (mode == MODE_SOUND) {
-              resetBuffer();
-              Serial.println(F("\nMODE: SOUND REACTIVE"));
-            } else {
-              Serial.println(F("\nMODE: CLOCK"));
-            }
-            drawScreenBase();        // clean redraw when mode changes
-            updateScreen();
+            Serial.println(F("\nMODE: CLOCK"));
           }
+          drawScreenBase();
+          updateScreen();
         }
       }
     }
@@ -553,7 +499,7 @@ void checkEncoder() {
       bool clockwise = (digitalRead(ENCODER_DT) != currentCLK);
 
       if (mode == MODE_AMBIENT) {
-        // Ambient colour change
+        // Change ambient colour
         if (clockwise) ambientColor++;
         else           ambientColor--;
 
@@ -568,26 +514,28 @@ void checkEncoder() {
         Serial.print(F(" - "));
         Serial.println(ambientColorNames[ambientColor]);
 
-      } else if (mode == MODE_CLOCK && isSettingTime) {
-        // Adjust hours or minutes
-        if (setField == 0) {
-          // Hours
-          if (clockwise) clockHours++;
-          else           clockHours--;
-          if (clockHours > 23) clockHours = 0;
-          if (clockHours < 0)  clockHours = 23;
+      } else if (mode == MODE_CLOCK && stableButtonState == LOW) {
+        // Hold button + turn = adjust minutes
+        if (clockwise) {
+          clockMinutes++;
+          if (clockMinutes >= 60) {
+            clockMinutes = 0;
+            clockHours++;
+            if (clockHours >= 24) clockHours = 0;
+          }
         } else {
-          // Minutes
-          if (clockwise) clockMinutes++;
-          else           clockMinutes--;
-          if (clockMinutes > 59) clockMinutes = 0;
-          if (clockMinutes < 0)  clockMinutes = 59;
+          clockMinutes--;
+          if (clockMinutes < 0) {
+            clockMinutes = 59;
+            clockHours--;
+            if (clockHours < 0) clockHours = 23;
+          }
         }
-        clockSeconds = 0;          // reset seconds when setting
-        lastTick = millis();       // keep tick aligned
+        clockSeconds = 0;
+        lastTick = millis();
         updateScreen();
 
-        Serial.print(F("Set time: "));
+        Serial.print(F("Set → "));
         if (clockHours < 10) Serial.print('0');
         Serial.print(clockHours);
         Serial.print(':');
@@ -600,9 +548,10 @@ void checkEncoder() {
 }
 
 
-// ==================== CLOCK TICK =====================
+// ==================== CLOCK TICK (always runs) =======
 void updateClock() {
-  if (isSettingTime) return;          // freeze while setting
+  // Pause only while button is held in clock mode
+  if (mode == MODE_CLOCK && stableButtonState == LOW) return;
 
   if (millis() - lastTick >= 1000) {
     lastTick += 1000;
@@ -617,7 +566,6 @@ void updateClock() {
         if (clockHours >= 24) clockHours = 0;
       }
     }
-    // Screen will be refreshed in the main loop
   }
 }
 
@@ -634,9 +582,6 @@ void setup() {
   pinMode(ENCODER_DT,  INPUT_PULLUP);
   pinMode(ENCODER_SW,  INPUT_PULLUP);
 
-  // Uncomment only if your board supports 12-bit ADC
-  // analogReadResolution(12);
-
   lastCLKState = digitalRead(ENCODER_CLK);
   lastTick = millis();
 
@@ -649,12 +594,10 @@ void setup() {
   setColor(0, 0, 255);
   updateScreen();
 
-  Serial.println(F("LIGHT MONITOR READY (2 mics + screen + encoder + CLOCK)"));
-  Serial.println(F("Modes: SOUND REACTIVE → AMBIENT LAMP → CLOCK"));
-  Serial.println(F("Clock: Long-press = enter/exit SET, Short-press in SET = toggle H/M"));
-  Serial.println(F("Mic A = A0 | Mic B = A1  (louder wins)"));
-  Serial.println(F("Encoder CLK:D7  DT:D6  SW:D2"));
-  Serial.println(F("RGB LED: R=D3 G=D4 B=D5"));
+  Serial.println(F("LIGHT MONITOR READY"));
+  Serial.println(F("Modes: SOUND → AMBIENT → CLOCK"));
+  Serial.println(F("Clock: Hold button + turn = set minutes (hours carry)"));
+  Serial.println(F("Clock keeps running in all modes"));
 }
 
 
@@ -663,31 +606,28 @@ void loop() {
   checkEncoderButton();
   checkEncoder();
 
-  // Sound reading + LED update for both Sound Reactive AND Clock modes
+  // Clock always runs in the background
+  updateClock();
+
+  // Sound + LED in Sound Reactive and Clock modes
   if (mode == MODE_SOUND || mode == MODE_CLOCK) {
     if (millis() - lastUpdateTime >= UPDATE_INTERVAL) {
       lastUpdateTime = millis();
 
       currentDB = readLouderMicrophone();
       averageDB = updateBuffer(currentDB);
-
-      updateLED(averageDB);          // LED always reacts in these two modes
+      updateLED(averageDB);
 
       if (mode == MODE_SOUND) {
         updateScreen();
       }
-      // Clock mode screen is updated below after the tick
     }
   }
 
-  // Clock-specific work
+  // Keep clock screen updated
   if (mode == MODE_CLOCK) {
-    updateClock();
-    updateScreen();                  // keeps time + mini bar fresh
+    updateScreen();
   }
 
-  // Small yield so the encoder stays responsive
   delay(2);
 }
-
-//How are you today?

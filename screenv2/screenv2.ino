@@ -146,7 +146,7 @@ float readMicrophoneDB() {
   double rms = sqrt(sum / sample_count);
   if (rms < 1e-8) rms = 1e-8;
 
-  float dB = 20.0 * log10(rms) + 60.0;
+  float dB = 20.0 * log10(rms) + 75.0;
 
   Serial.print("RMS="); Serial.print(rms, 8);
   Serial.print("  dB="); Serial.println(dB, 1);

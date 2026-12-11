@@ -5,11 +5,9 @@
 #include <driver/i2s.h>
 
 // ==================== I2S0 - Stereo (Mic 1 + Mic 2) ====================
-// Shared SCK + WS
-// Both SD pins tied together → A0
 #define I2S0_SCK  2     // A1
 #define I2S0_WS   4     // A3
-#define I2S0_SD   1     // A0   ← both Mic1 and Mic2 SD connected here
+#define I2S0_SD   1     // A0   ← both Mic1 & Mic2 SD tied together
 
 // ==================== I2S1 - Mono (Mic 3) ====================
 #define I2S1_SCK  14    // A7
@@ -59,7 +57,7 @@ float currentDB = 0.0;
 float averageDB = 0.0;
 
 unsigned long lastUpdateTime = 0;
-const unsigned long UPDATE_INTERVAL = 150;
+const unsigned long UPDATE_INTERVAL = 200;   // a bit slower for readable Serial
 
 // ==================== CLOCK ==========================
 int clockHours = 12, clockMinutes = 0, clockSeconds = 0;
@@ -110,15 +108,26 @@ void setColor(int r, int g, int b) {
   analogWrite(BLUE_PIN, b);
 }
 
-float calcDB(int32_t* samples, int count) {
-  if (count < 8) return 0.0;
+float calcDBFromSamples(int32_t* samples, int count, bool leftChannel) {
+  // For stereo buffer: even index = Left, odd index = Right
+  // For mono buffer we just use all samples
   double sum = 0.0;
+  int used = 0;
+
   for (int i = 0; i < count; i++) {
+    if (count > 32) { // stereo case
+      if (leftChannel && (i % 2 != 0)) continue;   // skip right
+      if (!leftChannel && (i % 2 == 0)) continue;  // skip left
+    }
     int32_t s = samples[i] >> 8;
     double n = (double)s / 8388608.0;
     sum += n * n;
+    used++;
   }
-  double rms = sqrt(sum / count);
+
+  if (used < 4) return 0.0;
+
+  double rms = sqrt(sum / used);
   if (rms < 1e-8) rms = 1e-8;
   float db = 20.0 * log10(rms) + 75.0;
   return constrain(db, 0.0, 30.0);
@@ -127,19 +136,28 @@ float calcDB(int32_t* samples, int count) {
 float readMicrophoneDB() {
   size_t bytes0 = 0, bytes1 = 0;
 
-  // I2S0 = Mic 1 + Mic 2 (stereo)
   i2s_read(I2S_NUM_0, i2s0_samples, sizeof(i2s0_samples), &bytes0, portMAX_DELAY);
   int count0 = bytes0 / sizeof(int32_t);
 
-  // I2S1 = Mic 3
   i2s_read(I2S_NUM_1, i2s1_samples, sizeof(i2s1_samples), &bytes1, portMAX_DELAY);
   int count1 = bytes1 / sizeof(int32_t);
 
-  float db0 = calcDB(i2s0_samples, count0);   // energy from Mic1+Mic2
-  float db1 = calcDB(i2s1_samples, count1);   // energy from Mic3
+  // Separate the three microphones
+  float mic1 = calcDBFromSamples(i2s0_samples, count0, true);   // Left
+  float mic2 = calcDBFromSamples(i2s0_samples, count0, false);  // Right
+  float mic3 = calcDBFromSamples(i2s1_samples, count1, true);   // Mono
 
-  // Mic array effect → take the loudest
-  return max(db0, db1);
+  // Print individual readings
+  Serial.print("Mic1 (L): ");
+  Serial.print(mic1, 1);
+  Serial.print(" dB   |  Mic2 (R): ");
+  Serial.print(mic2, 1);
+  Serial.print(" dB   |  Mic3: ");
+  Serial.print(mic3, 1);
+  Serial.println(" dB");
+
+  // For the light we still take the loudest
+  return max(mic1, max(mic2, mic3));
 }
 
 void resetBuffer() {
@@ -481,7 +499,7 @@ void updateClock() {
 // ==================== SETUP ==========================
 void setup() {
   Serial.begin(115200);
-  delay(500);
+  delay(800);
 
   pinMode(RED_PIN, OUTPUT);
   pinMode(GREEN_PIN, OUTPUT);
@@ -493,13 +511,12 @@ void setup() {
   lastCLKState = digitalRead(ENCODER_CLK);
   lastTick = millis();
 
-  // ----- I2S0 Stereo (Mic 1 + Mic 2) -----
-  // Both SD pins are tied together to GPIO1
+  // I2S0 Stereo (Mic1 + Mic2)
   i2s_config_t i2s0_config = {
     .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
     .sample_rate = 16000,
     .bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT,
-    .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,   // stereo
+    .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
     .communication_format = I2S_COMM_FORMAT_I2S,
     .intr_alloc_flags = 0,
     .dma_buf_count = 4,
@@ -515,7 +532,7 @@ void setup() {
   i2s_driver_install(I2S_NUM_0, &i2s0_config, 0, NULL);
   i2s_set_pin(I2S_NUM_0, &i2s0_pins);
 
-  // ----- I2S1 Mono (Mic 3) -----
+  // I2S1 Mono (Mic3)
   i2s_config_t i2s1_config = {
     .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
     .sample_rate = 16000,
@@ -544,9 +561,10 @@ void setup() {
   setColor(0, 0, 255);
   updateScreen();
 
-  Serial.println(F("3-MIC ARRAY ready"));
-  Serial.println(F("I2S0: Mic1+Mic2 (SD tied together) | I2S1: Mic3"));
-  Serial.println(F("Order: Sound → Ambient → Clock → Menu → Off"));
+  Serial.println(F("\n=== 3-MIC DIAGNOSTIC ==="));
+  Serial.println(F("Mic1 = Left (I2S0) | Mic2 = Right (I2S0) | Mic3 = I2S1"));
+  Serial.println(F("Speak near each mic one by one to test"));
+  Serial.println(F("----------------------------------------"));
 }
 
 // ==================== LOOP ===========================
@@ -558,7 +576,7 @@ void loop() {
   if (mode == MODE_SOUND || mode == MODE_CLOCK) {
     if (millis() - lastUpdateTime >= UPDATE_INTERVAL) {
       lastUpdateTime = millis();
-      currentDB = readMicrophoneDB();   // loudest of the three
+      currentDB = readMicrophoneDB();   // also prints the 3 individual values
       averageDB = updateBuffer(currentDB);
       updateLED(averageDB);
       if (mode == MODE_SOUND) updateScreen();

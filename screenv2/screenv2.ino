@@ -4,14 +4,13 @@
 #include <math.h>
 #include <driver/i2s.h>
 
-// ==================== I2S MICROPHONE (INMP441) ====================
-// Currently using 1 mic. Ready for expansion to 3.
+// ==================== I2S MICROPHONE ====================
 #define I2S_WS   4    // A3 = GPIO4
 #define I2S_SD   1    // A0 = GPIO1
 #define I2S_SCK  2    // A1 = GPIO2
 
 #define I2S_PORT I2S_NUM_0
-#define I2S_BUFFER_SAMPLES 256          // smaller = less lag
+#define I2S_BUFFER_SAMPLES 256
 
 int32_t i2s_samples[I2S_BUFFER_SAMPLES];
 
@@ -36,8 +35,9 @@ const bool COMMON_CATHODE = true;
 Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCLK, TFT_RST);
 
 // ==================== SOUND BUFFER ===================
-#define BUFFER_SIZE 4                   // smaller = more responsive
-float dBBuffer[BUFFER_SIZE];
+#define MAX_BUFFER_SIZE 10
+int bufferSize = 4;                     // adjustable 2–10
+float dBBuffer[MAX_BUFFER_SIZE];
 int bufferIndex = 0;
 int readingsStored = 0;
 
@@ -45,16 +45,17 @@ int readingsStored = 0;
 #define MODE_SOUND   0
 #define MODE_AMBIENT 1
 #define MODE_CLOCK   2
-#define MODE_OFF     3
+#define MODE_MENU    3
+#define MODE_OFF     4
 
 int mode = MODE_SOUND;
 float currentDB = 0.0;
 float averageDB = 0.0;
 
 unsigned long lastUpdateTime = 0;
-const unsigned long UPDATE_INTERVAL = 150;   // a bit faster
+const unsigned long UPDATE_INTERVAL = 150;
 
-// ==================== CLOCK (always running) =========
+// ==================== CLOCK ==========================
 int clockHours = 12;
 int clockMinutes = 0;
 int clockSeconds = 0;
@@ -97,6 +98,7 @@ int lastDrawnMinutes = -1;
 int lastDrawnSeconds = -1;
 bool lastDrawnSetting = false;
 int lastDrawnSetField = -1;
+int lastDrawnBufferSize = -1;
 
 // ==================== HELPERS ========================
 void setColor(int r, int g, int b) {
@@ -114,7 +116,6 @@ void setColor(int r, int g, int b) {
 float readMicrophoneDB() {
   size_t bytes_read = 0;
   esp_err_t res = i2s_read(I2S_PORT, i2s_samples, sizeof(i2s_samples), &bytes_read, portMAX_DELAY);
-
   if (res != ESP_OK || bytes_read == 0) return averageDB;
 
   int sample_count = bytes_read / sizeof(int32_t);
@@ -122,7 +123,7 @@ float readMicrophoneDB() {
 
   double sum = 0.0;
   for (int i = 0; i < sample_count; i++) {
-    int32_t sample = i2s_samples[i] >> 8;               // 24-bit data
+    int32_t sample = i2s_samples[i] >> 8;
     double norm = (double)sample / 8388608.0;
     sum += norm * norm;
   }
@@ -130,16 +131,14 @@ float readMicrophoneDB() {
   double rms = sqrt(sum / sample_count);
   if (rms < 1e-8) rms = 1e-8;
 
-  // Offset tuned for your mic – change 75 if needed
   float dB = 20.0 * log10(rms) + 75.0;
-
   if (dB < 0.0)  dB = 0.0;
   if (dB > 30.0) dB = 30.0;
   return dB;
 }
 
 void resetBuffer() {
-  for (int i = 0; i < BUFFER_SIZE; i++) dBBuffer[i] = 0.0;
+  for (int i = 0; i < MAX_BUFFER_SIZE; i++) dBBuffer[i] = 0.0;
   bufferIndex = 0;
   readingsStored = 0;
   currentDB = 0.0;
@@ -147,22 +146,21 @@ void resetBuffer() {
 }
 
 float updateBuffer(float newReading) {
-  // Less aggressive spike rejection so continuous sounds don’t stick
   if (readingsStored > 2 && fabs(newReading - averageDB) > 8.0) {
-    newReading = (newReading + averageDB) * 0.5;   // soft blend instead of hard reject
+    newReading = (newReading + averageDB) * 0.5;
   }
 
   dBBuffer[bufferIndex] = newReading;
-  bufferIndex = (bufferIndex + 1) % BUFFER_SIZE;
-  if (readingsStored < BUFFER_SIZE) readingsStored++;
+  bufferIndex = (bufferIndex + 1) % bufferSize;
+  if (readingsStored < bufferSize) readingsStored++;
 
   float weightedTotal = 0.0;
   float totalWeight = 0.0;
-  int oldest = (bufferIndex - readingsStored + BUFFER_SIZE) % BUFFER_SIZE;
+  int oldest = (bufferIndex - readingsStored + bufferSize) % bufferSize;
 
   for (int i = 0; i < readingsStored; i++) {
-    int idx = (oldest + i) % BUFFER_SIZE;
-    float w = i + 1;                 // newer samples weigh more
+    int idx = (oldest + i) % bufferSize;
+    float w = i + 1;
     weightedTotal += dBBuffer[idx] * w;
     totalWeight += w;
   }
@@ -215,6 +213,7 @@ void drawScreenBase() {
   lastDrawnSeconds = -1;
   lastDrawnSetting = false;
   lastDrawnSetField = -1;
+  lastDrawnBufferSize = -1;
 }
 
 void drawOffScreen() {
@@ -233,13 +232,48 @@ void drawOffScreen() {
   tft.print("press to wake");
 }
 
+void drawMenuScreen() {
+  tft.fillScreen(ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setCursor(5, 5);
+  tft.println("LIGHT MONITOR");
+  tft.drawFastHLine(5, 19, 150, ST77XX_WHITE);
+
+  tft.setTextColor(ST77XX_GREEN);
+  tft.setCursor(5, 28);
+  tft.print("MODE: MENU");
+
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setCursor(5, 50);
+  tft.print("BUFFER SIZE");
+
+  tft.setTextSize(3);
+  tft.setTextColor(ST77XX_YELLOW);
+  tft.setCursor(60, 75);
+  tft.print(bufferSize);
+
+  tft.setTextSize(1);
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setCursor(5, 115);
+  tft.print("Turn encoder to change");
+  tft.setCursor(5, 127);
+  tft.print("2 = fast   10 = smooth");
+}
+
 void updateScreen() {
   if (mode == MODE_OFF) return;
+  if (mode == MODE_MENU) {
+    if (bufferSize != lastDrawnBufferSize) {
+      drawMenuScreen();
+      lastDrawnBufferSize = bufferSize;
+    }
+    return;
+  }
 
   int colorIndex = (mode == MODE_AMBIENT) ? ambientColor : getSoundColorIndex(averageDB);
   int dbTenths = (int)(averageDB * 10);
 
-  // Mode line
   if (mode != lastDrawnMode || isSettingTime != lastDrawnSetting) {
     tft.fillRect(45, 28, 110, 12, ST77XX_BLACK);
     tft.setCursor(45, 28);
@@ -263,10 +297,8 @@ void updateScreen() {
       tft.setTextColor((isSettingTime && setField == 0) ? ST77XX_YELLOW : ST77XX_WHITE);
       if (clockHours < 10) tft.print('0');
       tft.print(clockHours);
-
       tft.setTextColor(ST77XX_WHITE);
       tft.print(':');
-
       tft.setTextColor((isSettingTime && setField == 1) ? ST77XX_YELLOW : ST77XX_WHITE);
       if (clockMinutes < 10) tft.print('0');
       tft.print(clockMinutes);
@@ -291,7 +323,6 @@ void updateScreen() {
       lastDrawnSetField = setField;
     }
 
-    // Mini dB bar in clock mode
     tft.setTextSize(1);
     tft.setTextColor(ST77XX_WHITE);
     tft.setCursor(5, 105);
@@ -307,7 +338,6 @@ void updateScreen() {
     if (barWidth > 0) tft.fillRect(81, 106, barWidth, 6, barColor);
 
   } else {
-    // Sound / Ambient modes
     if (lastDrawnHours != -1) {
       tft.fillRect(5, 48, 150, 70, ST77XX_BLACK);
       lastDrawnHours = -1;
@@ -377,23 +407,37 @@ void checkEncoderButton() {
             setField = 1 - setField;
             updateScreen();
           } else {
-            mode = (mode + 1) % 4;
+            // Order: Sound → Ambient → Clock → Menu → Off
+            mode = (mode + 1) % 5;
             isSettingTime = false;
-            if (mode == MODE_AMBIENT) {
+
+            if (mode == MODE_SOUND) {
+              resetBuffer();
+              drawScreenBase();
+              updateScreen();
+              Serial.println(F("MODE: SOUND REACTIVE"));
+            }
+            else if (mode == MODE_AMBIENT) {
               ambientColor = 0;
               setAmbientColor();
               drawScreenBase();
               updateScreen();
-            } else if (mode == MODE_SOUND) {
-              resetBuffer();
+              Serial.println(F("MODE: AMBIENT LAMP"));
+            }
+            else if (mode == MODE_CLOCK) {
               drawScreenBase();
               updateScreen();
-            } else if (mode == MODE_CLOCK) {
-              drawScreenBase();
-              updateScreen();
-            } else {
+              Serial.println(F("MODE: CLOCK"));
+            }
+            else if (mode == MODE_MENU) {
+              drawMenuScreen();
+              lastDrawnBufferSize = bufferSize;
+              Serial.println(F("MODE: MENU"));
+            }
+            else { // MODE_OFF
               setColor(0, 0, 0);
               drawOffScreen();
+              Serial.println(F("MODE: OFF"));
             }
           }
         }
@@ -405,6 +449,7 @@ void checkEncoderButton() {
 
 void checkEncoder() {
   if (mode == MODE_OFF) return;
+
   int currentCLK = digitalRead(ENCODER_CLK);
   if (lastCLKState == HIGH && currentCLK == LOW) {
     if (millis() - lastEncoderChange >= ENCODER_DEBOUNCE) {
@@ -418,7 +463,8 @@ void checkEncoder() {
         if (ambientColor < 0) ambientColor = COLOR_COUNT - 1;
         setAmbientColor();
         updateScreen();
-      } else if (mode == MODE_CLOCK && isSettingTime) {
+      }
+      else if (mode == MODE_CLOCK && isSettingTime) {
         if (setField == 0) {
           if (clockwise) clockHours++; else clockHours--;
           if (clockHours > 23) clockHours = 0;
@@ -432,15 +478,23 @@ void checkEncoder() {
         lastTick = millis();
         updateScreen();
       }
+      else if (mode == MODE_MENU) {
+        if (clockwise) bufferSize++;
+        else bufferSize--;
+        if (bufferSize > 10) bufferSize = 10;
+        if (bufferSize < 2)  bufferSize = 2;
+        resetBuffer();
+        updateScreen();
+        Serial.print("Buffer size: ");
+        Serial.println(bufferSize);
+      }
     }
   }
   lastCLKState = currentCLK;
 }
 
-// Clock always runs – called every loop
 void updateClock() {
-  if (isSettingTime) return;          // freeze only while setting
-
+  if (isSettingTime) return;
   if (millis() - lastTick >= 1000) {
     lastTick += 1000;
     clockSeconds++;
@@ -471,7 +525,6 @@ void setup() {
   lastCLKState = digitalRead(ENCODER_CLK);
   lastTick = millis();
 
-  // I2S – lighter settings to reduce lag on continuous sound
   i2s_config_t i2s_config = {
     .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
     .sample_rate = 16000,
@@ -479,7 +532,7 @@ void setup() {
     .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
     .communication_format = I2S_COMM_FORMAT_I2S,
     .intr_alloc_flags = 0,
-    .dma_buf_count = 4,          // fewer buffers = less lag
+    .dma_buf_count = 4,
     .dma_buf_len = 64,
     .use_apll = false
   };
@@ -502,18 +555,16 @@ void setup() {
   setColor(0, 0, 255);
   updateScreen();
 
-  Serial.println(F("LIGHT MONITOR ready – clock always runs, mic improved"));
+  Serial.println(F("LIGHT MONITOR ready"));
+  Serial.println(F("Order: Sound → Ambient → Clock → Menu → Off"));
 }
 
 // ==================== LOOP ===========================
 void loop() {
   checkEncoderButton();
   checkEncoder();
+  updateClock();                     // always running
 
-  // Clock keeps running in EVERY mode
-  updateClock();
-
-  // Sound processing
   if (mode == MODE_SOUND || mode == MODE_CLOCK) {
     if (millis() - lastUpdateTime >= UPDATE_INTERVAL) {
       lastUpdateTime = millis();
@@ -524,7 +575,6 @@ void loop() {
     }
   }
 
-  // Screen update for clock mode (so the time display stays fresh)
   if (mode == MODE_CLOCK) {
     updateScreen();
   }

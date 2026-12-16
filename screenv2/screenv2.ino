@@ -131,14 +131,17 @@ float readMicrophoneDB() {
   i2s_read(I2S_PORT, i2s_samples, sizeof(i2s_samples), &bytes_read, portMAX_DELAY);
   int count = bytes_read / sizeof(int32_t);
 
-  float mic1 = calcDB(i2s_samples, count, true);   // Left
-  float mic2 = calcDB(i2s_samples, count, false);  // Right
+  float mic1 = calcDB(i2s_samples, count, true);   // Left channel
+  float mic2 = calcDB(i2s_samples, count, false);  // Right channel
 
-  // Optional: uncomment to see individual values
-  // Serial.print("Mic1: "); Serial.print(mic1,1);
-  // Serial.print("  Mic2: "); Serial.println(mic2,1);
+  // Print both channels to Serial Monitor
+  Serial.print("Left (Mic1): ");
+  Serial.print(mic1, 1);
+  Serial.print(" dB   |   Right (Mic2): ");
+  Serial.print(mic2, 1);
+  Serial.println(" dB");
 
-  // Take the louder of the two
+  // Use the louder of the two for the light
   return max(mic1, mic2);
 }
 
@@ -526,6 +529,7 @@ void setup() {
 
   Serial.println(F("2-MIC ARRAY ready (Mic1 + Mic2 stereo)"));
   Serial.println(F("Order: Sound → Ambient → Clock → Menu → Off"));
+  Serial.println(F("Serial will show Left and Right channel levels"));
 }
 
 // ==================== LOOP ===========================
@@ -537,7 +541,7 @@ void loop() {
   if (mode == MODE_SOUND || mode == MODE_CLOCK) {
     if (millis() - lastUpdateTime >= UPDATE_INTERVAL) {
       lastUpdateTime = millis();
-      currentDB = readMicrophoneDB();   // takes louder of Mic1 / Mic2
+      currentDB = readMicrophoneDB();   // also prints Left & Right
       averageDB = updateBuffer(currentDB);
       updateLED(averageDB);
       if (mode == MODE_SOUND) updateScreen();

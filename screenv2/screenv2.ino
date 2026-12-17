@@ -69,7 +69,8 @@ bool isSettingTime = false;
 int setField = 0;
 
 // ==================== MENU ===========================
-int menuItem = 0;   // 0=Buffer, 1=Threshold, 2=Brightness, 3=Reset
+int menuItem = 0;            // 0=Buffer, 1=Threshold, 2=Brightness, 3=Reset
+bool editingSetting = false; // true = currently changing the value
 
 // ==================== ENCODER ========================
 int lastCLKState = HIGH;
@@ -103,13 +104,13 @@ int lastDrawnHours = -1, lastDrawnMinutes = -1, lastDrawnSeconds = -1;
 bool lastDrawnSetting = false;
 int lastDrawnSetField = -1;
 int lastDrawnMenuItem = -1;
+bool lastDrawnEditing = false;
 int lastDrawnBufferSize = -1;
 int lastDrawnThreshold = -1;
 int lastDrawnBrightness = -1;
 
 // ==================== HELPERS ========================
 void setColor(int r, int g, int b) {
-  // Apply brightness
   r = (r * brightness) / 100;
   g = (g * brightness) / 100;
   b = (b * brightness) / 100;
@@ -159,7 +160,6 @@ float readMicrophoneDB() {
   float mic2 = calcDB(i2s0_samples, count0, false);
   float mic3 = calcDB(i2s1_samples, count1, true);
 
-  // Serial output
   Serial.print("Mic1: ");
   Serial.print(mic1, 1);
   Serial.print("  Mic2: ");
@@ -169,8 +169,6 @@ float readMicrophoneDB() {
   Serial.println(" dB");
 
   float loudest = max(mic1, max(mic2, mic3));
-
-  // Apply threshold (noise gate)
   if (loudest < threshold) loudest = 0.0;
 
   return loudest;
@@ -244,6 +242,7 @@ void drawScreenBase() {
   lastDrawnHours = lastDrawnMinutes = lastDrawnSeconds = -1;
   lastDrawnSetting = false;
   lastDrawnSetField = lastDrawnMenuItem = -1;
+  lastDrawnEditing = false;
   lastDrawnBufferSize = lastDrawnThreshold = lastDrawnBrightness = -1;
 }
 
@@ -275,43 +274,51 @@ void drawMenuScreen() {
   tft.setCursor(5, 28);
   tft.print("MODE: MENU / SETTINGS");
 
-  // Menu items
-  tft.setTextColor(menuItem == 0 ? ST77XX_YELLOW : ST77XX_WHITE);
-  tft.setCursor(5, 48);
-  tft.print("Buffer Size: ");
-  tft.print(bufferSize);
+  // Helper to draw a menu line
+  auto drawItem = [&](int index, const char* label, int value, const char* unit = "") {
+    bool selected = (menuItem == index);
+    bool editing  = (selected && editingSetting);
 
-  tft.setTextColor(menuItem == 1 ? ST77XX_YELLOW : ST77XX_WHITE);
-  tft.setCursor(5, 64);
-  tft.print("Threshold:   ");
-  tft.print(threshold);
-  tft.print(" dB");
+    if (editing)      tft.setTextColor(ST77XX_YELLOW);
+    else if (selected) tft.setTextColor(ST77XX_CYAN);
+    else               tft.setTextColor(ST77XX_WHITE);
 
-  tft.setTextColor(menuItem == 2 ? ST77XX_YELLOW : ST77XX_WHITE);
-  tft.setCursor(5, 80);
-  tft.print("Brightness:  ");
-  tft.print(brightness);
-  tft.print("%");
+    tft.setCursor(5, 48 + index * 16);
+    if (selected) tft.print("> ");
+    else          tft.print("  ");
 
-  tft.setTextColor(menuItem == 3 ? ST77XX_YELLOW : ST77XX_WHITE);
-  tft.setCursor(5, 96);
-  tft.print("Reset Board");
+    tft.print(label);
+    if (index < 3) {          // has a value
+      tft.print(value);
+      tft.print(unit);
+    }
+    if (editing) tft.print("  *");
+  };
+
+  drawItem(0, "Buffer Size: ", bufferSize);
+  drawItem(1, "Threshold:   ", threshold, " dB");
+  drawItem(2, "Brightness:  ", brightness, "%");
+  drawItem(3, "Reset Board", 0);
 
   tft.setTextColor(ST77XX_WHITE);
   tft.setCursor(5, 120);
-  tft.print("Press = next   Turn = change");
+  if (editingSetting) {
+    tft.print("Turn=change   Press=done");
+  } else {
+    tft.print("Turn=select   Press=edit");
+  }
 }
 
 void updateScreen() {
   if (mode == MODE_OFF) return;
 
   if (mode == MODE_MENU) {
-    if (menuItem != lastDrawnMenuItem ||
-        bufferSize != lastDrawnBufferSize ||
-        threshold != lastDrawnThreshold ||
+    if (menuItem != lastDrawnMenuItem || editingSetting != lastDrawnEditing ||
+        bufferSize != lastDrawnBufferSize || threshold != lastDrawnThreshold ||
         brightness != lastDrawnBrightness) {
       drawMenuScreen();
       lastDrawnMenuItem = menuItem;
+      lastDrawnEditing = editingSetting;
       lastDrawnBufferSize = bufferSize;
       lastDrawnThreshold = threshold;
       lastDrawnBrightness = brightness;
@@ -424,37 +431,55 @@ void updateScreen() {
 void checkEncoderButton() {
   int reading = digitalRead(ENCODER_SW);
   if (reading != lastButtonReading) lastDebounceTime = millis();
+
   if (millis() - lastDebounceTime > DEBOUNCE_DELAY) {
     if (reading != stableButtonState) {
       stableButtonState = reading;
+
       if (stableButtonState == LOW) {
         buttonPressStart = millis();
       } else {
         unsigned long dur = millis() - buttonPressStart;
+
         if (dur >= LONG_PRESS_MS) {
+          // ===== LONG PRESS =====
           if (mode == MODE_CLOCK) {
             isSettingTime = !isSettingTime;
             if (isSettingTime) setField = 0;
             updateScreen();
           }
-        } else {
+          else if (mode == MODE_MENU) {
+            // Long press anywhere in Menu → go to Off
+            mode = MODE_OFF;
+            editingSetting = false;
+            setColor(0, 0, 0);
+            drawOffScreen();
+            Serial.println(F("MODE: OFF (exited Menu)"));
+          }
+        } 
+        else {
+          // ===== SHORT PRESS =====
           if (mode == MODE_CLOCK && isSettingTime) {
             setField = 1 - setField;
             updateScreen();
-          } else if (mode == MODE_MENU) {
-            // Cycle menu items or trigger reset
+          } 
+          else if (mode == MODE_MENU) {
             if (menuItem == 3) {
               // Reset selected → restart
               Serial.println(F("RESTARTING..."));
               delay(200);
               ESP.restart();
             } else {
-              menuItem = (menuItem + 1) % 4;
+              // Toggle editing mode
+              editingSetting = !editingSetting;
               updateScreen();
             }
-          } else {
+          } 
+          else {
+            // Normal mode cycling
             mode = (mode + 1) % 5;
             isSettingTime = false;
+            editingSetting = false;
             menuItem = 0;
 
             if (mode == MODE_SOUND) {
@@ -462,20 +487,24 @@ void checkEncoderButton() {
               drawScreenBase();
               updateScreen();
               Serial.println(F("MODE: SOUND REACTIVE"));
-            } else if (mode == MODE_AMBIENT) {
+            } 
+            else if (mode == MODE_AMBIENT) {
               ambientColor = 0;
               setAmbientColor();
               drawScreenBase();
               updateScreen();
               Serial.println(F("MODE: AMBIENT LAMP"));
-            } else if (mode == MODE_CLOCK) {
+            } 
+            else if (mode == MODE_CLOCK) {
               drawScreenBase();
               updateScreen();
               Serial.println(F("MODE: CLOCK"));
-            } else if (mode == MODE_MENU) {
+            } 
+            else if (mode == MODE_MENU) {
               drawMenuScreen();
               Serial.println(F("MODE: MENU"));
-            } else {
+            } 
+            else {
               setColor(0, 0, 0);
               drawOffScreen();
               Serial.println(F("MODE: OFF"));
@@ -490,6 +519,7 @@ void checkEncoderButton() {
 
 void checkEncoder() {
   if (mode == MODE_OFF) return;
+
   int currentCLK = digitalRead(ENCODER_CLK);
   if (lastCLKState == HIGH && currentCLK == LOW) {
     if (millis() - lastEncoderChange >= ENCODER_DEBOUNCE) {
@@ -502,7 +532,8 @@ void checkEncoder() {
         if (ambientColor < 0) ambientColor = COLOR_COUNT - 1;
         setAmbientColor();
         updateScreen();
-      } else if (mode == MODE_CLOCK && isSettingTime) {
+      } 
+      else if (mode == MODE_CLOCK && isSettingTime) {
         if (setField == 0) {
           if (clockwise) clockHours++; else clockHours--;
           if (clockHours > 23) clockHours = 0;
@@ -515,22 +546,32 @@ void checkEncoder() {
         clockSeconds = 0;
         lastTick = millis();
         updateScreen();
-      } else if (mode == MODE_MENU) {
-        if (menuItem == 0) {          // Buffer Size
-          if (clockwise) bufferSize++; else bufferSize--;
-          if (bufferSize > 10) bufferSize = 10;
-          if (bufferSize < 2)  bufferSize = 2;
-          resetBuffer();
-        } else if (menuItem == 1) {   // Threshold
-          if (clockwise) threshold += 5; else threshold -= 5;
-          if (threshold > 50) threshold = 50;
-          if (threshold < 10) threshold = 10;
-        } else if (menuItem == 2) {   // Brightness
-          if (clockwise) brightness += 5; else brightness -= 5;
-          if (brightness > 100) brightness = 100;
-          if (brightness < 5)   brightness = 5;
-          // Force LED update with new brightness
-          if (mode == MODE_AMBIENT) setAmbientColor();
+      } 
+      else if (mode == MODE_MENU) {
+        if (editingSetting) {
+          // Currently editing a value
+          if (menuItem == 0) {          // Buffer Size
+            if (clockwise) bufferSize++; else bufferSize--;
+            if (bufferSize > 10) bufferSize = 10;
+            if (bufferSize < 2)  bufferSize = 2;
+            resetBuffer();
+          } 
+          else if (menuItem == 1) {     // Threshold
+            if (clockwise) threshold += 5; else threshold -= 5;
+            if (threshold > 50) threshold = 50;
+            if (threshold < 10) threshold = 10;
+          } 
+          else if (menuItem == 2) {     // Brightness
+            if (clockwise) brightness += 5; else brightness -= 5;
+            if (brightness > 100) brightness = 100;
+            if (brightness < 5)   brightness = 5;
+          }
+        } 
+        else {
+          // Scrolling through menu items
+          if (clockwise) menuItem++; else menuItem--;
+          if (menuItem > 3) menuItem = 0;
+          if (menuItem < 0) menuItem = 3;
         }
         updateScreen();
       }
@@ -622,7 +663,7 @@ void setup() {
   updateScreen();
 
   Serial.println(F("LIGHT MONITOR ready"));
-  Serial.println(F("Menu: Buffer | Threshold | Brightness | Reset"));
+  Serial.println(F("Menu: Turn=select  Press=edit  Long-press=exit"));
 }
 
 // ==================== LOOP ===========================

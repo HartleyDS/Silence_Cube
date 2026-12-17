@@ -41,7 +41,7 @@ Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCLK, TFT_RS
 // ==================== SETTINGS =======================
 #define MAX_BUFFER_SIZE 10
 int bufferSize = 4;
-int threshold = 15;          // 10–50 dB, step 5
+int maxDB = 25;              // Max Volume (15–40 dB, step 5)
 int brightness = 100;        // 5–100%, step 5
 
 float dBBuffer[MAX_BUFFER_SIZE];
@@ -69,8 +69,8 @@ bool isSettingTime = false;
 int setField = 0;
 
 // ==================== MENU ===========================
-int menuItem = 0;            // 0=Buffer, 1=Threshold, 2=Brightness, 3=Reset
-bool editingSetting = false; // true = currently changing the value
+int menuItem = 0;            // 0=Buffer, 1=Max Volume, 2=Brightness, 3=Reset
+bool editingSetting = false;
 
 // ==================== ENCODER ========================
 int lastCLKState = HIGH;
@@ -106,7 +106,7 @@ int lastDrawnSetField = -1;
 int lastDrawnMenuItem = -1;
 bool lastDrawnEditing = false;
 int lastDrawnBufferSize = -1;
-int lastDrawnThreshold = -1;
+int lastDrawnMaxDB = -1;
 int lastDrawnBrightness = -1;
 
 // ==================== HELPERS ========================
@@ -144,7 +144,7 @@ float calcDB(int32_t* samples, int count, bool leftChannel) {
   double rms = sqrt(sum / used);
   if (rms < 1e-8) rms = 1e-8;
   float db = 20.0 * log10(rms) + 75.0;
-  return constrain(db, 0.0, 30.0);
+  return constrain(db, 0.0, 40.0);
 }
 
 float readMicrophoneDB() {
@@ -168,10 +168,7 @@ float readMicrophoneDB() {
   Serial.print(mic3, 1);
   Serial.println(" dB");
 
-  float loudest = max(mic1, max(mic2, mic3));
-  if (loudest < threshold) loudest = 0.0;
-
-  return loudest;
+  return max(mic1, max(mic2, mic3));
 }
 
 void resetBuffer() {
@@ -200,18 +197,26 @@ float updateBuffer(float newReading) {
   return weight > 0 ? total / weight : newReading;
 }
 
+// Scale the reading relative to the user-set Max Volume
+float getScaledDB(float db) {
+  if (maxDB < 1) maxDB = 1;
+  float scaled = (db / maxDB) * 22.0;   // map to internal 0–22 range
+  return constrain(scaled, 0.0, 22.0);
+}
+
 int getSoundColorIndex(float db) {
-  if (db < 2)  return 0;
-  if (db < 4)  return 1;
-  if (db < 6)  return 2;
-  if (db < 8)  return 3;
-  if (db < 10) return 4;
-  if (db < 12) return 5;
-  if (db < 14) return 6;
-  if (db < 16) return 7;
-  if (db < 18) return 8;
-  if (db < 20) return 9;
-  if (db < 22) return 10;
+  float scaled = getScaledDB(db);
+  if (scaled < 2)  return 0;
+  if (scaled < 4)  return 1;
+  if (scaled < 6)  return 2;
+  if (scaled < 8)  return 3;
+  if (scaled < 10) return 4;
+  if (scaled < 12) return 5;
+  if (scaled < 14) return 6;
+  if (scaled < 16) return 7;
+  if (scaled < 18) return 8;
+  if (scaled < 20) return 9;
+  if (scaled < 22) return 10;
   return 11;
 }
 
@@ -243,7 +248,7 @@ void drawScreenBase() {
   lastDrawnSetting = false;
   lastDrawnSetField = lastDrawnMenuItem = -1;
   lastDrawnEditing = false;
-  lastDrawnBufferSize = lastDrawnThreshold = lastDrawnBrightness = -1;
+  lastDrawnBufferSize = lastDrawnMaxDB = lastDrawnBrightness = -1;
 }
 
 void drawOffScreen() {
@@ -274,7 +279,6 @@ void drawMenuScreen() {
   tft.setCursor(5, 28);
   tft.print("MODE: MENU / SETTINGS");
 
-  // Helper to draw a menu line
   auto drawItem = [&](int index, const char* label, int value, const char* unit = "") {
     bool selected = (menuItem == index);
     bool editing  = (selected && editingSetting);
@@ -288,7 +292,7 @@ void drawMenuScreen() {
     else          tft.print("  ");
 
     tft.print(label);
-    if (index < 3) {          // has a value
+    if (index < 3) {
       tft.print(value);
       tft.print(unit);
     }
@@ -296,7 +300,7 @@ void drawMenuScreen() {
   };
 
   drawItem(0, "Buffer Size: ", bufferSize);
-  drawItem(1, "Threshold:   ", threshold, " dB");
+  drawItem(1, "Max Volume:  ", maxDB, " dB");
   drawItem(2, "Brightness:  ", brightness, "%");
   drawItem(3, "Reset Board", 0);
 
@@ -314,13 +318,13 @@ void updateScreen() {
 
   if (mode == MODE_MENU) {
     if (menuItem != lastDrawnMenuItem || editingSetting != lastDrawnEditing ||
-        bufferSize != lastDrawnBufferSize || threshold != lastDrawnThreshold ||
+        bufferSize != lastDrawnBufferSize || maxDB != lastDrawnMaxDB ||
         brightness != lastDrawnBrightness) {
       drawMenuScreen();
       lastDrawnMenuItem = menuItem;
       lastDrawnEditing = editingSetting;
       lastDrawnBufferSize = bufferSize;
-      lastDrawnThreshold = threshold;
+      lastDrawnMaxDB = maxDB;
       lastDrawnBrightness = brightness;
     }
     return;
@@ -384,7 +388,8 @@ void updateScreen() {
     tft.print(averageDB, 1);
     tft.fillRect(80, 105, 70, 8, ST77XX_BLACK);
     uint16_t c = getTFTColor(ambientColors[colorIndex][0], ambientColors[colorIndex][1], ambientColors[colorIndex][2]);
-    int w = (int)(constrain(averageDB, 0.0, 22.0) / 22.0 * 68.0);
+    float scaled = getScaledDB(averageDB);
+    int w = (int)(scaled / 22.0 * 68.0);
     if (w > 0) tft.fillRect(81, 106, w, 6, c);
   } else {
     if (lastDrawnHours != -1) {
@@ -420,7 +425,8 @@ void updateScreen() {
     tft.fillRect(7, 104, 146, 9, ST77XX_BLACK);
     uint16_t c = getTFTColor(ambientColors[colorIndex][0], ambientColors[colorIndex][1], ambientColors[colorIndex][2]);
     if (mode == MODE_SOUND) {
-      int w = (int)(constrain(averageDB, 0.0, 22.0) / 22.0 * 146.0);
+      float scaled = getScaledDB(averageDB);
+      int w = (int)(scaled / 22.0 * 146.0);
       if (w > 0) tft.fillRect(7, 104, w, 9, c);
     } else {
       tft.fillRect(7, 104, 146, 9, c);
@@ -442,14 +448,12 @@ void checkEncoderButton() {
         unsigned long dur = millis() - buttonPressStart;
 
         if (dur >= LONG_PRESS_MS) {
-          // ===== LONG PRESS =====
           if (mode == MODE_CLOCK) {
             isSettingTime = !isSettingTime;
             if (isSettingTime) setField = 0;
             updateScreen();
           }
           else if (mode == MODE_MENU) {
-            // Long press anywhere in Menu → go to Off
             mode = MODE_OFF;
             editingSetting = false;
             setColor(0, 0, 0);
@@ -458,25 +462,21 @@ void checkEncoderButton() {
           }
         } 
         else {
-          // ===== SHORT PRESS =====
           if (mode == MODE_CLOCK && isSettingTime) {
             setField = 1 - setField;
             updateScreen();
           } 
           else if (mode == MODE_MENU) {
             if (menuItem == 3) {
-              // Reset selected → restart
               Serial.println(F("RESTARTING..."));
               delay(200);
               ESP.restart();
             } else {
-              // Toggle editing mode
               editingSetting = !editingSetting;
               updateScreen();
             }
           } 
           else {
-            // Normal mode cycling
             mode = (mode + 1) % 5;
             isSettingTime = false;
             editingSetting = false;
@@ -549,17 +549,16 @@ void checkEncoder() {
       } 
       else if (mode == MODE_MENU) {
         if (editingSetting) {
-          // Currently editing a value
           if (menuItem == 0) {          // Buffer Size
             if (clockwise) bufferSize++; else bufferSize--;
             if (bufferSize > 10) bufferSize = 10;
             if (bufferSize < 2)  bufferSize = 2;
             resetBuffer();
           } 
-          else if (menuItem == 1) {     // Threshold
-            if (clockwise) threshold += 5; else threshold -= 5;
-            if (threshold > 50) threshold = 50;
-            if (threshold < 10) threshold = 10;
+          else if (menuItem == 1) {     // Max Volume
+            if (clockwise) maxDB += 5; else maxDB -= 5;
+            if (maxDB > 40) maxDB = 40;
+            if (maxDB < 15) maxDB = 15;
           } 
           else if (menuItem == 2) {     // Brightness
             if (clockwise) brightness += 5; else brightness -= 5;
@@ -568,7 +567,6 @@ void checkEncoder() {
           }
         } 
         else {
-          // Scrolling through menu items
           if (clockwise) menuItem++; else menuItem--;
           if (menuItem > 3) menuItem = 0;
           if (menuItem < 0) menuItem = 3;
@@ -663,7 +661,7 @@ void setup() {
   updateScreen();
 
   Serial.println(F("LIGHT MONITOR ready"));
-  Serial.println(F("Menu: Turn=select  Press=edit  Long-press=exit"));
+  Serial.println(F("Max Volume replaces Threshold"));
 }
 
 // ==================== LOOP ===========================

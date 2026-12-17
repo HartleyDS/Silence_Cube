@@ -41,8 +41,8 @@ Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCLK, TFT_RS
 // ==================== SETTINGS =======================
 #define MAX_BUFFER_SIZE 10
 int bufferSize = 4;
-int maxDB = 25;              // Max Volume (15–40 dB, step 5)
-int brightness = 100;        // 5–100%, step 5
+int maxDB = 25;              // Max Volume (15–40 dB)
+int brightness = 100;        // 5–100%
 
 float dBBuffer[MAX_BUFFER_SIZE];
 int bufferIndex = 0;
@@ -111,6 +111,7 @@ int lastDrawnBrightness = -1;
 
 // ==================== HELPERS ========================
 void setColor(int r, int g, int b) {
+  // Apply brightness
   r = (r * brightness) / 100;
   g = (g * brightness) / 100;
   b = (b * brightness) / 100;
@@ -118,7 +119,13 @@ void setColor(int r, int g, int b) {
   r = constrain(r, 0, 255);
   g = constrain(g, 0, 255);
   b = constrain(b, 0, 255);
-  if (!COMMON_CATHODE) { r = 255 - r; g = 255 - g; b = 255 - b; }
+
+  if (!COMMON_CATHODE) {
+    r = 255 - r;
+    g = 255 - g;
+    b = 255 - b;
+  }
+
   analogWrite(RED_PIN, r);
   analogWrite(GREEN_PIN, g);
   analogWrite(BLUE_PIN, b);
@@ -197,10 +204,9 @@ float updateBuffer(float newReading) {
   return weight > 0 ? total / weight : newReading;
 }
 
-// Scale the reading relative to the user-set Max Volume
 float getScaledDB(float db) {
   if (maxDB < 1) maxDB = 1;
-  float scaled = (db / maxDB) * 22.0;   // map to internal 0–22 range
+  float scaled = (db / (float)maxDB) * 22.0;
   return constrain(scaled, 0.0, 22.0);
 }
 
@@ -227,6 +233,18 @@ void updateLED(float db) {
 
 void setAmbientColor() {
   setColor(ambientColors[ambientColor][0], ambientColors[ambientColor][1], ambientColors[ambientColor][2]);
+}
+
+// Force the LED to refresh with current brightness
+void applyBrightnessNow() {
+  if (mode == MODE_AMBIENT) {
+    setAmbientColor();
+  } else if (mode == MODE_SOUND || mode == MODE_CLOCK) {
+    updateLED(averageDB);
+  } else if (mode == MODE_MENU) {
+    // Show a visible color while adjusting brightness in menu
+    setColor(0, 150, 255);
+  }
 }
 
 uint16_t getTFTColor(int r, int g, int b) {
@@ -502,6 +520,7 @@ void checkEncoderButton() {
             } 
             else if (mode == MODE_MENU) {
               drawMenuScreen();
+              applyBrightnessNow();   // show light while in menu
               Serial.println(F("MODE: MENU"));
             } 
             else {
@@ -564,6 +583,9 @@ void checkEncoder() {
             if (clockwise) brightness += 5; else brightness -= 5;
             if (brightness > 100) brightness = 100;
             if (brightness < 5)   brightness = 5;
+
+            // Immediate update
+            applyBrightnessNow();
           }
         } 
         else {
@@ -660,8 +682,7 @@ void setup() {
   setColor(0, 0, 255);
   updateScreen();
 
-  Serial.println(F("LIGHT MONITOR ready"));
-  Serial.println(F("Max Volume replaces Threshold"));
+  Serial.println(F("LIGHT MONITOR ready - Brightness fixed"));
 }
 
 // ==================== LOOP ===========================

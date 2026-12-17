@@ -7,7 +7,7 @@
 // ==================== I2S0 - Stereo (Mic 1 + Mic 2) ====================
 #define I2S0_SCK  2     // A1
 #define I2S0_WS   4     // A3
-#define I2S0_SD   1     // A0   ← both Mic1 & Mic2 SD tied together
+#define I2S0_SD   1     // A0
 
 // ==================== I2S1 - Mono (Mic 3) ====================
 #define I2S1_SCK  14    // A7
@@ -38,9 +38,12 @@ const bool COMMON_CATHODE = true;
 
 Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCLK, TFT_RST);
 
-// ==================== SOUND BUFFER ===================
+// ==================== SETTINGS =======================
 #define MAX_BUFFER_SIZE 10
 int bufferSize = 4;
+int threshold = 15;          // 10–50 dB, step 5
+int brightness = 100;        // 5–100%, step 5
+
 float dBBuffer[MAX_BUFFER_SIZE];
 int bufferIndex = 0;
 int readingsStored = 0;
@@ -64,6 +67,9 @@ int clockHours = 12, clockMinutes = 0, clockSeconds = 0;
 unsigned long lastTick = 0;
 bool isSettingTime = false;
 int setField = 0;
+
+// ==================== MENU ===========================
+int menuItem = 0;   // 0=Buffer, 1=Threshold, 2=Brightness, 3=Reset
 
 // ==================== ENCODER ========================
 int lastCLKState = HIGH;
@@ -95,10 +101,19 @@ const char* ambientColorNames[COLOR_COUNT] = {
 int lastDrawnMode = -1, lastDrawnColor = -1, lastDrawnDBTenths = -9999;
 int lastDrawnHours = -1, lastDrawnMinutes = -1, lastDrawnSeconds = -1;
 bool lastDrawnSetting = false;
-int lastDrawnSetField = -1, lastDrawnBufferSize = -1;
+int lastDrawnSetField = -1;
+int lastDrawnMenuItem = -1;
+int lastDrawnBufferSize = -1;
+int lastDrawnThreshold = -1;
+int lastDrawnBrightness = -1;
 
 // ==================== HELPERS ========================
 void setColor(int r, int g, int b) {
+  // Apply brightness
+  r = (r * brightness) / 100;
+  g = (g * brightness) / 100;
+  b = (b * brightness) / 100;
+
   r = constrain(r, 0, 255);
   g = constrain(g, 0, 255);
   b = constrain(b, 0, 255);
@@ -113,8 +128,7 @@ float calcDB(int32_t* samples, int count, bool leftChannel) {
   int used = 0;
 
   for (int i = 0; i < count; i++) {
-    // For stereo: even = Left, odd = Right
-    if (count > 64) { // rough stereo detection
+    if (count > 64) {
       if (leftChannel && (i % 2 != 0)) continue;
       if (!leftChannel && (i % 2 == 0)) continue;
     }
@@ -135,29 +149,31 @@ float calcDB(int32_t* samples, int count, bool leftChannel) {
 float readMicrophoneDB() {
   size_t bytes0 = 0, bytes1 = 0;
 
-  // Read stereo pair (Mic1 + Mic2)
   i2s_read(I2S_NUM_0, i2s0_samples, sizeof(i2s0_samples), &bytes0, portMAX_DELAY);
   int count0 = bytes0 / sizeof(int32_t);
 
-  // Read Mic3
   i2s_read(I2S_NUM_1, i2s1_samples, sizeof(i2s1_samples), &bytes1, portMAX_DELAY);
   int count1 = bytes1 / sizeof(int32_t);
 
-  float mic1 = calcDB(i2s0_samples, count0, true);   // Left
-  float mic2 = calcDB(i2s0_samples, count0, false);  // Right
-  float mic3 = calcDB(i2s1_samples, count1, true);   // Mono
+  float mic1 = calcDB(i2s0_samples, count0, true);
+  float mic2 = calcDB(i2s0_samples, count0, false);
+  float mic3 = calcDB(i2s1_samples, count1, true);
 
-  // Serial Monitor output
-  Serial.print("Mic1 (L): ");
+  // Serial output
+  Serial.print("Mic1: ");
   Serial.print(mic1, 1);
-  Serial.print(" dB  |  Mic2 (R): ");
+  Serial.print("  Mic2: ");
   Serial.print(mic2, 1);
-  Serial.print(" dB  |  Mic3: ");
+  Serial.print("  Mic3: ");
   Serial.print(mic3, 1);
   Serial.println(" dB");
 
-  // Take the loudest of the three
-  return max(mic1, max(mic2, mic3));
+  float loudest = max(mic1, max(mic2, mic3));
+
+  // Apply threshold (noise gate)
+  if (loudest < threshold) loudest = 0.0;
+
+  return loudest;
 }
 
 void resetBuffer() {
@@ -227,7 +243,8 @@ void drawScreenBase() {
   lastDrawnMode = lastDrawnColor = lastDrawnDBTenths = -1;
   lastDrawnHours = lastDrawnMinutes = lastDrawnSeconds = -1;
   lastDrawnSetting = false;
-  lastDrawnSetField = lastDrawnBufferSize = -1;
+  lastDrawnSetField = lastDrawnMenuItem = -1;
+  lastDrawnBufferSize = lastDrawnThreshold = lastDrawnBrightness = -1;
 }
 
 void drawOffScreen() {
@@ -253,30 +270,51 @@ void drawMenuScreen() {
   tft.setCursor(5, 5);
   tft.println("LIGHT MONITOR");
   tft.drawFastHLine(5, 19, 150, ST77XX_WHITE);
+
   tft.setTextColor(ST77XX_GREEN);
   tft.setCursor(5, 28);
-  tft.print("MODE: MENU");
-  tft.setTextColor(ST77XX_WHITE);
-  tft.setCursor(5, 50);
-  tft.print("BUFFER SIZE");
-  tft.setTextSize(3);
-  tft.setTextColor(ST77XX_YELLOW);
-  tft.setCursor(60, 75);
+  tft.print("MODE: MENU / SETTINGS");
+
+  // Menu items
+  tft.setTextColor(menuItem == 0 ? ST77XX_YELLOW : ST77XX_WHITE);
+  tft.setCursor(5, 48);
+  tft.print("Buffer Size: ");
   tft.print(bufferSize);
-  tft.setTextSize(1);
+
+  tft.setTextColor(menuItem == 1 ? ST77XX_YELLOW : ST77XX_WHITE);
+  tft.setCursor(5, 64);
+  tft.print("Threshold:   ");
+  tft.print(threshold);
+  tft.print(" dB");
+
+  tft.setTextColor(menuItem == 2 ? ST77XX_YELLOW : ST77XX_WHITE);
+  tft.setCursor(5, 80);
+  tft.print("Brightness:  ");
+  tft.print(brightness);
+  tft.print("%");
+
+  tft.setTextColor(menuItem == 3 ? ST77XX_YELLOW : ST77XX_WHITE);
+  tft.setCursor(5, 96);
+  tft.print("Reset Board");
+
   tft.setTextColor(ST77XX_WHITE);
-  tft.setCursor(5, 115);
-  tft.print("Turn encoder to change");
-  tft.setCursor(5, 127);
-  tft.print("2 = fast   10 = smooth");
+  tft.setCursor(5, 120);
+  tft.print("Press = next   Turn = change");
 }
 
 void updateScreen() {
   if (mode == MODE_OFF) return;
+
   if (mode == MODE_MENU) {
-    if (bufferSize != lastDrawnBufferSize) {
+    if (menuItem != lastDrawnMenuItem ||
+        bufferSize != lastDrawnBufferSize ||
+        threshold != lastDrawnThreshold ||
+        brightness != lastDrawnBrightness) {
       drawMenuScreen();
+      lastDrawnMenuItem = menuItem;
       lastDrawnBufferSize = bufferSize;
+      lastDrawnThreshold = threshold;
+      lastDrawnBrightness = brightness;
     }
     return;
   }
@@ -403,9 +441,22 @@ void checkEncoderButton() {
           if (mode == MODE_CLOCK && isSettingTime) {
             setField = 1 - setField;
             updateScreen();
+          } else if (mode == MODE_MENU) {
+            // Cycle menu items or trigger reset
+            if (menuItem == 3) {
+              // Reset selected → restart
+              Serial.println(F("RESTARTING..."));
+              delay(200);
+              ESP.restart();
+            } else {
+              menuItem = (menuItem + 1) % 4;
+              updateScreen();
+            }
           } else {
             mode = (mode + 1) % 5;
             isSettingTime = false;
+            menuItem = 0;
+
             if (mode == MODE_SOUND) {
               resetBuffer();
               drawScreenBase();
@@ -423,7 +474,6 @@ void checkEncoderButton() {
               Serial.println(F("MODE: CLOCK"));
             } else if (mode == MODE_MENU) {
               drawMenuScreen();
-              lastDrawnBufferSize = bufferSize;
               Serial.println(F("MODE: MENU"));
             } else {
               setColor(0, 0, 0);
@@ -466,13 +516,23 @@ void checkEncoder() {
         lastTick = millis();
         updateScreen();
       } else if (mode == MODE_MENU) {
-        if (clockwise) bufferSize++; else bufferSize--;
-        if (bufferSize > 10) bufferSize = 10;
-        if (bufferSize < 2)  bufferSize = 2;
-        resetBuffer();
+        if (menuItem == 0) {          // Buffer Size
+          if (clockwise) bufferSize++; else bufferSize--;
+          if (bufferSize > 10) bufferSize = 10;
+          if (bufferSize < 2)  bufferSize = 2;
+          resetBuffer();
+        } else if (menuItem == 1) {   // Threshold
+          if (clockwise) threshold += 5; else threshold -= 5;
+          if (threshold > 50) threshold = 50;
+          if (threshold < 10) threshold = 10;
+        } else if (menuItem == 2) {   // Brightness
+          if (clockwise) brightness += 5; else brightness -= 5;
+          if (brightness > 100) brightness = 100;
+          if (brightness < 5)   brightness = 5;
+          // Force LED update with new brightness
+          if (mode == MODE_AMBIENT) setAmbientColor();
+        }
         updateScreen();
-        Serial.print("Buffer size: ");
-        Serial.println(bufferSize);
       }
     }
   }
@@ -511,7 +571,7 @@ void setup() {
   lastCLKState = digitalRead(ENCODER_CLK);
   lastTick = millis();
 
-  // ----- I2S0 Stereo (Mic1 + Mic2) -----
+  // I2S0 Stereo
   i2s_config_t i2s0_config = {
     .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
     .sample_rate = 16000,
@@ -532,7 +592,7 @@ void setup() {
   i2s_driver_install(I2S_NUM_0, &i2s0_config, 0, NULL);
   i2s_set_pin(I2S_NUM_0, &i2s0_pins);
 
-  // ----- I2S1 Mono (Mic3) -----
+  // I2S1 Mono
   i2s_config_t i2s1_config = {
     .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
     .sample_rate = 16000,
@@ -561,9 +621,8 @@ void setup() {
   setColor(0, 0, 255);
   updateScreen();
 
-  Serial.println(F("\n=== 3-MIC ARRAY READY ==="));
-  Serial.println(F("Mic1 = Left (I2S0) | Mic2 = Right (I2S0) | Mic3 = I2S1 (A5/A6/A7)"));
-  Serial.println(F("----------------------------------------"));
+  Serial.println(F("LIGHT MONITOR ready"));
+  Serial.println(F("Menu: Buffer | Threshold | Brightness | Reset"));
 }
 
 // ==================== LOOP ===========================
@@ -575,7 +634,7 @@ void loop() {
   if (mode == MODE_SOUND || mode == MODE_CLOCK) {
     if (millis() - lastUpdateTime >= UPDATE_INTERVAL) {
       lastUpdateTime = millis();
-      currentDB = readMicrophoneDB();   // also prints all 3 mics
+      currentDB = readMicrophoneDB();
       averageDB = updateBuffer(currentDB);
       updateLED(averageDB);
       if (mode == MODE_SOUND) updateScreen();
